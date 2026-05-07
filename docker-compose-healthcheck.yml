@@ -1,0 +1,61 @@
+services:
+  database:
+    image: postgres:15-alpine
+    container_name: lappiz-db-server
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: password123
+      POSTGRES_DB: main_db
+    healthcheck:                                          # PLUS: healthcheck agregado
+      test: ["CMD-SHELL", "pg_isready -U admin -d main_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api-service:
+    image: node:18-alpine
+    container_name: lappiz-api
+    environment:
+      DB_HOST: 'database'        # FIX: era 'localhost', debe ser el nombre del servicio
+      DB_PORT: 5432
+      target_output: 4500
+    deploy:
+      resources:
+        limits:
+          memory: 128M           # FIX: era 5M, Docker requiere mínimo 6MB y Node.js necesita más
+    command: >
+      node -e "
+      const http = require('http');
+      const net = require('net');
+      const target = process.env.target_output;
+
+      const checkDb = () => {
+        return new Promise((r) => {
+          const s = net.createConnection(process.env.DB_PORT, process.env.DB_HOST, () => { s.end(); r(true); });
+          s.on('error', () => r(false));
+        });
+      };
+
+      const server = http.createServer(async (req, res) => {
+        const dbOk = await checkDb();
+        res.writeHead(dbOk ? 200 : 503, { 'Content-Type': 'text/html' });
+        res.end(dbOk ? '<h1>Ingeniero de Soporte</h1><label>Has resuelto el incidente</label>' : '<h1>Bd No conectada</h1>');
+      });
+
+      server.listen(target, '0.0.0.0', () => {
+        console.log('Servidor N3 en ejecución. Escaneando dependencias...');
+      });
+      "
+    depends_on:
+      database:
+        condition: service_healthy   # PLUS: espera a que postgres esté listo, no solo iniciado
+
+  nginx-proxy:
+    image: nginx:alpine
+    container_name: lappiz-proxy
+    ports:
+      - "8080:80"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api-service
